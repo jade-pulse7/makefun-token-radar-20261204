@@ -35,6 +35,30 @@ const MODEL = {
   version: 'radar-a1',
 };
 
+/** Winsorised market-cap-to-TVL multiples of the protocols that already trade. */
+function peerMultiples(protocols: Proto[]): { global: number; byCat: Map<string, { m: number; n: number }> } {
+  const byCat = new Map<string, number[]>();
+  const all: number[] = [];
+  for (const p of protocols) {
+    if (p.mcap_usd === null || p.tvl_usd <= 0) continue;
+    const r = Math.min(20, Math.max(0.25, p.mcap_usd / p.tvl_usd));
+    all.push(r);
+    const k = p.category ?? 'unlisted';
+    const list = byCat.get(k) ?? [];
+    list.push(r);
+    byCat.set(k, list);
+  }
+  const med = (xs: number[]): number => {
+    if (xs.length === 0) return 1;
+    const s = [...xs].sort((a, b) => a - b);
+    const mid = (s.length - 1) / 2;
+    return s.length % 2 ? s[mid]! : (s[Math.floor(mid)]! + s[Math.ceil(mid)]!) / 2;
+  };
+  const out = new Map<string, { m: number; n: number }>();
+  for (const [k, xs] of byCat) if (xs.length >= 3) out.set(k, { m: med(xs), n: xs.length });
+  return { global: med(all), byCat: out };
+}
+
 type Proto = {
   slug: string;
   name: string;
@@ -83,14 +107,23 @@ const preToken = (p: Proto): boolean => p.mcap_usd === null && p.gecko_id === nu
 const POOL_NAME = /\s(v?\d+(\.\d+)+|v\d+)$/i;
 
 /** The score one protocol gets: growth and maturity scale its TVL. */
-function score(p: Proto, asOf: string) {
+function score(p: Proto, asOf: string, peers?: { global: number; byCat: Map<string, { m: number; n: number }> }) {
   const days = ageDays(asOf, p.listed_at);
   const growth = Math.min(MODEL.growth_cap, Math.max(MODEL.growth_floor, num(p.change_7d, 0)));
   const growthMul = 1 + (growth / 100) * MODEL.growth_weight;
   const age = days === null ? MODEL.unknown_age_days : days;
   const capped = Math.min(Math.max(age, 0), MODEL.maturity_days);
   const maturityMul = MODEL.maturity_floor + (capped / MODEL.maturity_days) * MODEL.maturity_range;
-  const implied = Math.max(1, Math.round(p.tvl_usd * MODEL.base_multiple * growthMul * maturityMul));
+  const modelTerm = p.tvl_usd * MODEL.base_multiple * growthMul * maturityMul;
+  // The peers that already trade say what the market pays per TVL dollar in this category;
+  // half of the implied value comes from that record, half from the growth/maturity model.
+  let implied = modelTerm;
+  if (peers !== undefined && p.tvl_usd > 0) {
+    const peer = peers.byCat.get(p.category ?? 'unlisted') ?? { m: peers.global, n: 0 };
+    const byPeer = p.tvl_usd * peer.m * (0.55 + 0.45 * growthMul * maturityMul);
+    implied = 0.5 * modelTerm + 0.5 * byPeer;
+  }
+  implied = Math.max(1, Math.round(implied));
   return { implied, growth, growthMul, maturityMul, days };
 }
 
@@ -202,7 +235,8 @@ function buildRows(snapshot: { as_of: string; floor_usd: number; protocols: Prot
     .slice(0, 160);
   for (const p of early) picked.set(p.slug, p);
 
-  const scored = [...picked.values()].map((p) => ({ p, s: score(p, snapshot.as_of) }));
+  const peers = peerMultiples(snapshot.protocols);
+  const scored = [...picked.values()].map((p) => ({ p, s: score(p, snapshot.as_of, peers) }));
   scored.sort((a, b) => b.s.implied - a.s.implied || (a.p.slug < b.p.slug ? -1 : 1));
 
   return scored.map(({ p, s }, i) => ({
