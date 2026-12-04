@@ -20,6 +20,7 @@ const TEXT_MAX_BYTES = 65_536;
 const SHOT_CAPS = { max: 4, max_bytes: 524_288 };
 const PAGE_CAPS = { max_files: 400, max_bytes: 4_194_304 };
 const SAFE_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
+const PAGE_DATA = 'data.js';
 
 /** One model for every row: no protocol is ever scored by its name. */
 const MODEL = {
@@ -312,6 +313,8 @@ function hand(): void {
   writeFileSync(join(outDir, 'data.js'), `window.RADAR=${JSON.stringify(payload)};\n`);
 
   const page = place(join(ROOT, 'dashboard'), join(outDir, 'dashboard'));
+  // The page loads data.js from its own folder, so it goes beside the page as well as at the root.
+  writeFileSync(join(outDir, 'dashboard', 'data.js'), `window.RADAR=${JSON.stringify(payload)};\n`);
   const shots = place(join(ROOT, 'screenshots'), join(outDir, 'screenshots'));
   if (shots.length < 3) say(`token radar: ${shots.length} screenshot(s): three are required`);
   for (const name of shots) if (!SAFE_NAME.test(name)) say(`token radar: screenshot name out of shape: ${name}`);
